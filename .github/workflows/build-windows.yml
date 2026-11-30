@@ -1,0 +1,53 @@
+name: Build BTCat Windows (3-minute image timeout)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout build configuration
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream BTCat source
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/Xnet2/btcat.git upstream
+          $source = Join-Path $PWD 'upstream/pc/BTCat.cs'
+          if (!(Test-Path $source)) { throw 'BTCat.cs was not found in upstream source' }
+          $code = [IO.File]::ReadAllText($source, [Text.Encoding]::UTF8)
+          $old = 'r.Timeout = 30000; r.ReadWriteTimeout = 30000;'
+          $count = ([regex]::Matches($code, [regex]::Escape($old))).Count
+          if ($count -ne 1) { throw "Expected exactly one 30-second image timeout, found $count. Stopping to avoid changing the wrong timeout." }
+          $code = $code.Replace($old, 'r.Timeout = 180000; r.ReadWriteTimeout = 180000;')
+          [IO.File]::WriteAllText($source, $code, (New-Object Text.UTF8Encoding($false)))
+          if (![IO.File]::ReadAllText($source).Contains('r.Timeout = 180000; r.ReadWriteTimeout = 180000;')) { throw '180-second timeout patch verification failed' }
+
+      - name: Build BTCat.exe
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File upstream/pc/build.ps1 -Out "$PWD/upstream/pc/BTCat.exe"
+          if (!(Test-Path upstream/pc/BTCat.exe)) { throw 'BTCat.exe was not produced' }
+
+      - name: Package Windows app
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item upstream/pc/BTCat.exe dist/
+          $readme = Get-ChildItem upstream/pc -Filter '*קרא*' -File | Select-Object -First 1
+          if ($readme) { Copy-Item $readme.FullName dist/ }
+          Compress-Archive -Path dist/* -DestinationPath BTCat-PC-3min.zip -Force
+
+      - name: Upload Windows app
+        uses: actions/upload-artifact@v4
+        with:
+          name: BTCat-PC-3min
+          path: BTCat-PC-3min.zip
+          if-no-files-found: error
+          retention-days: 30
